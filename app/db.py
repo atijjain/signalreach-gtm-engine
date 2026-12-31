@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any, Optional
 from urllib.parse import urlparse
 
-from app.config import DB_PATH
+from app.config import DB_PATH, DB_PATH_SOURCE
 from app.models import ScoredSignal, SellerProfile, SellerProfileUpdate
 
 
@@ -40,7 +40,7 @@ def normalize_company_key(raw: str) -> str:
 
 
 def _connect(db_path: Optional[str] = None) -> sqlite3.Connection:
-    target = str(Path(db_path or DB_PATH))
+    target = os.path.abspath(str(db_path or DB_PATH))
     parent_dir = os.path.dirname(target)
     if parent_dir:
         os.makedirs(parent_dir, exist_ok=True)
@@ -53,7 +53,12 @@ def _connect(db_path: Optional[str] = None) -> sqlite3.Connection:
 
 def init_db(db_path: Optional[str] = None) -> None:
     """Create/migrate SQLite tables and seed LaneWatch + CRM suppression records idempotently."""
-    conn = _connect(db_path)
+    resolved_path = os.path.abspath(str(db_path or DB_PATH))
+    source_label = "explicit_arg" if db_path else DB_PATH_SOURCE
+    parent_dir = os.path.dirname(resolved_path)
+    if parent_dir:
+        os.makedirs(parent_dir, exist_ok=True)
+    conn = _connect(resolved_path)
     try:
         conn.executescript(
             """
@@ -253,6 +258,11 @@ def init_db(db_path: Optional[str] = None) -> None:
         )
 
         conn.commit()
+        run_count = conn.execute("SELECT COUNT(*) FROM runs").fetchone()[0]
+        print(
+            f"[DB] SQLite ready at {resolved_path} (source={source_label}, existing_runs={run_count})",
+            flush=True,
+        )
     finally:
         conn.close()
 
@@ -520,6 +530,11 @@ def update_run(run_id: str, fields: dict[str, Any], db_path: Optional[str] = Non
     try:
         conn.execute(f"UPDATE runs SET {set_clause} WHERE id = ?", values)
         conn.commit()
+        run_count = conn.execute("SELECT COUNT(*) FROM runs").fetchone()[0]
+        print(
+            f"[DB] SQLite ready at {resolved_path} (source={source_label}, existing_runs={run_count})",
+            flush=True,
+        )
     finally:
         conn.close()
 
@@ -564,6 +579,11 @@ def replace_signals_for_run(
             ],
         )
         conn.commit()
+        run_count = conn.execute("SELECT COUNT(*) FROM runs").fetchone()[0]
+        print(
+            f"[DB] SQLite ready at {resolved_path} (source={source_label}, existing_runs={run_count})",
+            flush=True,
+        )
     finally:
         conn.close()
 
