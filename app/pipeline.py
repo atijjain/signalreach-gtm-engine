@@ -36,8 +36,85 @@ TERMINAL_STATUSES = {
     "Error",
 }
 
-_ACTIVE_RUNS: set[str] = set()
+_ACTIVE_RUNS: dict[str, asyncio.Event] = {}
 _ACTIVE_LOCK = asyncio.Lock()
+
+STAGE_2_TIMEOUT_SECONDS = 45.0
+STAGE_3_TIMEOUT_SECONDS = 45.0
+STAGE_5_TIMEOUT_SECONDS = 40.0
+STAGE_6_REWRITE_TIMEOUT_SECONDS = 40.0
+LLM_HTTP_TIMEOUT_MS = 38000
+
+
+class RunCancelledError(Exception):
+    """Raised when a user cancels an active run or disconnects."""
+
+
+def request_cancel_run(run_id: str) -> bool:
+    """Signal the cancellation event for an active run_id (no-op if finished)."""
+    event = _ACTIVE_RUNS.get(run_id)
+    if event is None:
+        return False
+    event.set()
+    return True
+
+
+async def _is_disconnected(request: Any) -> bool:
+    if request is None:
+        return False
+    try:
+        return bool(await request.is_disconnected())
+    except Exception:
+        return False
+
+
+async def _check_cancelled(cancel_event: Optional[asyncio.Event], request: Any) -> None:
+    if cancel_event is not None and cancel_event.is_set():
+        raise RunCancelledError("Stopped by user")
+    if await _is_disconnected(request):
+        if cancel_event is not None:
+            cancel_event.set()
+        raise RunCancelledError("Client disconnected")
+
+
+async def _await_with_cancel(
+    awaitable: Any,
+    cancel_event: Optional[asyncio.Event],
+    request: Any,
+    timeout_s: float,
+    stage_label: str,
+) -> Any:
+    """Await a coroutine/thread call alongside cancel_event with a hard per-stage timeout."""
+    await _check_cancelled(cancel_event, request)
+    call_task = asyncio.ensure_future(awaitable)
+    if cancel_event is None:
+        try:
+            return await asyncio.wait_for(call_task, timeout=timeout_s)
+        except asyncio.TimeoutError as exc:
+            call_task.cancel()
+            raise TimeoutError(f"{stage_label} timed out after {int(timeout_s)}s") from exc
+
+    cancel_wait_task = asyncio.create_task(cancel_event.wait())
+    try:
+        done, pending = await asyncio.wait(
+            [call_task, cancel_wait_task],
+            timeout=timeout_s,
+            return_when=asyncio.FIRST_COMPLETED,
+        )
+        for task in pending:
+            task.cancel()
+        if cancel_wait_task in done or cancel_event.is_set():
+            if not call_task.done():
+                call_task.cancel()
+            raise RunCancelledError("Stopped by user")
+        if not done:
+            raise TimeoutError(f"{stage_label} timed out after {int(timeout_s)}s")
+        return call_task.result()
+    except BaseException:
+        for task in (call_task, cancel_wait_task):
+            if not task.done():
+                task.cancel()
+        raise
 
 MAX_TAVILY_CONTENT_CHARS = 3500
 
@@ -589,6 +666,8 @@ async def _run_draft_and_qa_critic(
     profile: SellerProfile,
     winning_signal: dict[str, Any],
     source_text_by_url: dict[str, str],
+    cancel_event: Optional[asyncio.Event] = None,
+    request: Any = None,
 ) -> tuple[str, str, list[dict[str, Any]], list[dict[str, Any]], dict[str, Any], dict[str, Any], dict[str, Any]]:
     """Run Stage 5 (Draft Generation) + Stage 6 (QA Critic + max 1 rewrite).
 
@@ -598,15 +677,23 @@ async def _run_draft_and_qa_critic(
     draft_thinking = "low"
 
     # Stage 5 generation
+    await _check_cancelled(cancel_event, request)
     t5 = time.perf_counter()
     draft_prompt = _build_draft_prompt(run, profile, winning_signal)
-    draft_resp: DraftResponse = await asyncio.to_thread(
-        _call_gemini_structured_sync,
-        draft_prompt,
-        DraftResponse,
-        draft_model,
-        draft_thinking,
+    draft_resp: DraftResponse = await _await_with_cancel(
+        asyncio.to_thread(
+            _call_gemini_structured_sync,
+            draft_prompt,
+            DraftResponse,
+            draft_model,
+            draft_thinking,
+        ),
+        cancel_event,
+        request,
+        STAGE_5_TIMEOUT_SECONDS,
+        "Stage 5 (Draft Generation)",
     )
+    await _check_cancelled(cancel_event, request)
     subject = draft_resp.subject.strip()
     body = draft_resp.body.strip()
     raw_claims = [c.model_dump() for c in draft_resp.claims]
@@ -614,23 +701,32 @@ async def _run_draft_and_qa_critic(
     stage5_ms = int((time.perf_counter() - t5) * 1000)
 
     # Stage 6 QA Critic (deterministic checks + max 1 targeted rewrite)
+    await _check_cancelled(cancel_event, request)
     t6 = time.perf_counter()
     qa_eval = run_qa_checks(subject, body, verified_claims, rejected_claims)
     retry_count = 0
 
     if not qa_eval["passed"]:
+        await _check_cancelled(cancel_event, request)
         retry_count = 1
         failed = [c for c in qa_eval["checks"] if not c["passed"]]
         rewrite_prompt = _build_rewrite_prompt(
             run, profile, winning_signal, subject, body, failed
         )
-        rewrite_resp: DraftResponse = await asyncio.to_thread(
-            _call_gemini_structured_sync,
-            rewrite_prompt,
-            DraftResponse,
-            draft_model,
-            draft_thinking,
+        rewrite_resp: DraftResponse = await _await_with_cancel(
+            asyncio.to_thread(
+                _call_gemini_structured_sync,
+                rewrite_prompt,
+                DraftResponse,
+                draft_model,
+                draft_thinking,
+            ),
+            cancel_event,
+            request,
+            STAGE_6_REWRITE_TIMEOUT_SECONDS,
+            "Stage 6 (QA Rewrite)",
         )
+        await _check_cancelled(cancel_event, request)
         subject = rewrite_resp.subject.strip()
         body = rewrite_resp.body.strip()
         rw_raw_claims = [c.model_dump() for c in rewrite_resp.claims]
@@ -694,7 +790,14 @@ def _call_gemini_structured_sync(
 ) -> Any:
     if not config.GEMINI_API_KEY:
         raise RuntimeError("GEMINI_API_KEY is not configured in .env")
-    client = genai.Client(api_key=config.GEMINI_API_KEY)
+    # Explicit HTTP timeout + disable automatic SDK retries so cancelled/hung calls terminate cleanly
+    client = genai.Client(
+        api_key=config.GEMINI_API_KEY,
+        http_options=types.HttpOptions(
+            retry_options=types.HttpRetryOptions(attempts=1),
+            timeout=LLM_HTTP_TIMEOUT_MS,
+        ),
+    )
     response = client.models.generate_content(
         model=model,
         contents=prompt,
@@ -888,7 +991,7 @@ def _make_skipped_stage(stage_id: int, summary: str) -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 
-async def execute_run_stream(run_id: str) -> AsyncGenerator[str, None]:
+async def execute_run_stream(run_id: str, request: Any = None) -> AsyncGenerator[str, None]:
     """Execute the 7-stage outreach pipeline once per run_id, yielding SSE events.
 
     Idempotent: if the run already finished, replays the saved stage trace and emits 'complete'.
@@ -928,11 +1031,27 @@ async def execute_run_stream(run_id: str) -> AsyncGenerator[str, None]:
                 },
             )
             return
-        _ACTIVE_RUNS.add(run_id)
+        _ACTIVE_RUNS[run_id] = asyncio.Event()
 
+    cancel_event = _ACTIVE_RUNS[run_id]
     stages: list[dict[str, Any]] = []
     current_stage = 1
     current_t0 = time.perf_counter()
+
+    async def _handle_cancelled(stage_id: int, t0: float) -> Optional[str]:
+        """Remove incomplete cancelled run from SQLite and return optional cancelled SSE event."""
+        await asyncio.to_thread(db.delete_run, run_id)
+        if await _is_disconnected(request):
+            return None
+        cancel_ev = {
+            "stage_id": stage_id,
+            "stage_name": STAGE_NAMES.get(stage_id, "Pipeline"),
+            "status": "cancelled",
+            "summary": "Stopped by user",
+            "detail": {"cancelled": True},
+            "duration_ms": int((time.perf_counter() - t0) * 1000),
+        }
+        return _format_sse("cancelled", cancel_ev)
 
     async def _emit_stage_error(stage_id: int, t0: float, exc: Exception) -> tuple[str, str]:
         err_msg = str(exc) or exc.__class__.__name__
@@ -996,6 +1115,7 @@ async def execute_run_stream(run_id: str) -> AsyncGenerator[str, None]:
         current_stage = 1
         current_t0 = time.perf_counter()
         try:
+            await _check_cancelled(cancel_event, request)
             ev = {
                 "stage_id": 1,
                 "stage_name": STAGE_NAMES[1],
@@ -1065,6 +1185,11 @@ async def execute_run_stream(run_id: str) -> AsyncGenerator[str, None]:
             _upsert_stage(stages, ev)
             await asyncio.to_thread(db.update_run, run_id, {"stages_json": json.dumps(stages)})
             yield _format_sse("stage", ev)
+        except RunCancelledError:
+            msg = await _handle_cancelled(1, current_t0)
+            if msg:
+                yield msg
+            return
         except Exception as exc:
             s_sse, e_sse = await _emit_stage_error(1, current_t0, exc)
             yield s_sse
@@ -1077,6 +1202,7 @@ async def execute_run_stream(run_id: str) -> AsyncGenerator[str, None]:
         current_stage = 2
         current_t0 = time.perf_counter()
         try:
+            await _check_cancelled(cancel_event, request)
             ev = {
                 "stage_id": 2,
                 "stage_name": STAGE_NAMES[2],
@@ -1106,8 +1232,15 @@ async def execute_run_stream(run_id: str) -> AsyncGenerator[str, None]:
                     ("Executive & Role", f"{prospect} {company} {title}"),
                 ]
 
-            responses = await asyncio.gather(
-                *(asyncio.to_thread(_run_tavily_search_sync, q_text, 4) for _, q_text in queries)
+            await _check_cancelled(cancel_event, request)
+            responses = await _await_with_cancel(
+                asyncio.gather(
+                    *(asyncio.to_thread(_run_tavily_search_sync, q_text, 4) for _, q_text in queries)
+                ),
+                cancel_event,
+                request,
+                STAGE_2_TIMEOUT_SECONDS,
+                "Stage 2 (Signal Harvest)",
             )
 
             source_map: dict[str, dict[str, Any]] = {}
@@ -1186,6 +1319,11 @@ async def execute_run_stream(run_id: str) -> AsyncGenerator[str, None]:
             _upsert_stage(stages, ev)
             await asyncio.to_thread(db.update_run, run_id, {"stages_json": json.dumps(stages)})
             yield _format_sse("stage", ev)
+        except RunCancelledError:
+            msg = await _handle_cancelled(2, current_t0)
+            if msg:
+                yield msg
+            return
         except Exception as exc:
             s_sse, e_sse = await _emit_stage_error(2, current_t0, exc)
             yield s_sse
@@ -1198,6 +1336,7 @@ async def execute_run_stream(run_id: str) -> AsyncGenerator[str, None]:
         current_stage = 3
         current_t0 = time.perf_counter()
         try:
+            await _check_cancelled(cancel_event, request)
             extract_model = config.GEMINI_EXTRACT_MODEL
             extract_thinking = _resolve_extract_thinking_level(extract_model)
             ev = {
@@ -1214,14 +1353,22 @@ async def execute_run_stream(run_id: str) -> AsyncGenerator[str, None]:
             _upsert_stage(stages, ev)
             yield _format_sse("stage", ev)
 
+            await _check_cancelled(cancel_event, request)
             extraction_prompt = _build_extraction_prompt(run, profile, sources_list)
-            extracted: ExtractedSignalsResponse = await asyncio.to_thread(
-                _call_gemini_structured_sync,
-                extraction_prompt,
-                ExtractedSignalsResponse,
-                extract_model,
-                extract_thinking,
+            extracted: ExtractedSignalsResponse = await _await_with_cancel(
+                asyncio.to_thread(
+                    _call_gemini_structured_sync,
+                    extraction_prompt,
+                    ExtractedSignalsResponse,
+                    extract_model,
+                    extract_thinking,
+                ),
+                cancel_event,
+                request,
+                STAGE_3_TIMEOUT_SECONDS,
+                "Stage 3 (Signal Extraction)",
             )
+            await _check_cancelled(cancel_event, request)
 
             disambiguation = extracted.entity_disambiguation.model_dump()
             identity = _verify_identity(
@@ -1286,6 +1433,11 @@ async def execute_run_stream(run_id: str) -> AsyncGenerator[str, None]:
                 ):
                     yield sse_msg
                 return
+        except RunCancelledError:
+            msg = await _handle_cancelled(3, current_t0)
+            if msg:
+                yield msg
+            return
         except Exception as exc:
             s_sse, e_sse = await _emit_stage_error(3, current_t0, exc)
             yield s_sse
@@ -1298,6 +1450,7 @@ async def execute_run_stream(run_id: str) -> AsyncGenerator[str, None]:
         current_stage = 4
         current_t0 = time.perf_counter()
         try:
+            await _check_cancelled(cancel_event, request)
             ev = {
                 "stage_id": 4,
                 "stage_name": STAGE_NAMES[4],
@@ -1476,6 +1629,11 @@ async def execute_run_stream(run_id: str) -> AsyncGenerator[str, None]:
                 },
             )
             yield _format_sse("stage", ev)
+        except RunCancelledError:
+            msg = await _handle_cancelled(4, current_t0)
+            if msg:
+                yield msg
+            return
         except Exception as exc:
             s_sse, e_sse = await _emit_stage_error(4, current_t0, exc)
             yield s_sse
@@ -1501,6 +1659,7 @@ async def execute_run_stream(run_id: str) -> AsyncGenerator[str, None]:
             _upsert_stage(stages, ev5_run)
             yield _format_sse("stage", ev5_run)
 
+            await _check_cancelled(cancel_event, request)
             source_text_by_url = {k: v["combined_text"] for k, v in source_map.items()}
             (
                 subject,
@@ -1511,8 +1670,14 @@ async def execute_run_stream(run_id: str) -> AsyncGenerator[str, None]:
                 stage5_detail,
                 stage6_detail,
             ) = await _run_draft_and_qa_critic(
-                run, profile, winning_signal.model_dump(), source_text_by_url
+                run,
+                profile,
+                winning_signal.model_dump(),
+                source_text_by_url,
+                cancel_event=cancel_event,
+                request=request,
             )
+            await _check_cancelled(cancel_event, request)
 
             s5_ms = stage5_detail.pop("duration_ms", 0)
             s6_ms = stage6_detail.pop("duration_ms", 0)
@@ -1555,6 +1720,11 @@ async def execute_run_stream(run_id: str) -> AsyncGenerator[str, None]:
                 },
             )
             yield _format_sse("stage", ev6_done)
+        except RunCancelledError:
+            msg = await _handle_cancelled(current_stage, current_t0)
+            if msg:
+                yield msg
+            return
         except Exception as exc:
             s_sse, e_sse = await _emit_stage_error(current_stage, current_t0, exc)
             yield s_sse
@@ -1567,6 +1737,7 @@ async def execute_run_stream(run_id: str) -> AsyncGenerator[str, None]:
         current_stage = 7
         current_t0 = time.perf_counter()
         try:
+            await _check_cancelled(cancel_event, request)
             ev7 = {
                 "stage_id": 7,
                 "stage_name": STAGE_NAMES[7],
@@ -1602,19 +1773,28 @@ async def execute_run_stream(run_id: str) -> AsyncGenerator[str, None]:
 
             final_run = await asyncio.to_thread(db.get_run, run_id, True)
             yield _format_sse("complete", {"run": final_run, "replayed": False})
+        except RunCancelledError:
+            msg = await _handle_cancelled(7, current_t0)
+            if msg:
+                yield msg
+            return
         except Exception as exc:
             s_sse, e_sse = await _emit_stage_error(7, current_t0, exc)
             yield s_sse
             yield e_sse
             return
 
+    except RunCancelledError:
+        msg = await _handle_cancelled(current_stage, current_t0)
+        if msg:
+            yield msg
     except Exception as exc:
         s_sse, e_sse = await _emit_stage_error(current_stage, current_t0, exc)
         yield s_sse
         yield e_sse
     finally:
         async with _ACTIVE_LOCK:
-            _ACTIVE_RUNS.discard(run_id)
+            _ACTIVE_RUNS.pop(run_id, None)
 
 
 # ---------------------------------------------------------------------------

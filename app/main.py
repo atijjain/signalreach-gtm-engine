@@ -6,7 +6,7 @@ import asyncio
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, StreamingResponse
 
 from app import db
@@ -23,6 +23,7 @@ from app.pipeline import (
     execute_run_stream,
     override_sensitivity_hold,
     regenerate_draft_for_signal,
+    request_cancel_run,
 )
 
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -111,10 +112,16 @@ async def create_run_endpoint(payload: CreateRunRequest) -> dict[str, str]:
     return {"run_id": run_id}
 
 
+@app.post("/api/runs/{run_id}/cancel")
+async def cancel_run_endpoint(run_id: str) -> dict[str, str]:
+    request_cancel_run(run_id)
+    return {"status": "cancelling"}
+
+
 @app.get("/api/runs/{run_id}/stream")
-async def stream_run(run_id: str) -> StreamingResponse:
+async def stream_run(run_id: str, request: Request) -> StreamingResponse:
     return StreamingResponse(
-        execute_run_stream(run_id),
+        execute_run_stream(run_id, request=request),
         media_type="text/event-stream",
         headers={
             "Cache-Control": "no-cache",

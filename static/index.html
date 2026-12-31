@@ -205,14 +205,23 @@
             <span id="form-status-hint" class="text-xs text-slate-500">
               7-stage pipeline: CRM gate → signal research → verification → policy gate → draft → QA critic.
             </span>
-            <button id="btn-run-pipeline" type="submit"
-              class="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg bg-indigo-600 text-white text-sm font-semibold hover:bg-indigo-700 focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:ring-offset-2 disabled:opacity-50 disabled:cursor-not-allowed shadow-sm transition">
-              <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
-                <path stroke-linecap="round" stroke-linejoin="round" d="M14.752 11.168l-3.197-2.132A1 1 0 0010 9.87v4.263a1 1 0 001.555.832l3.197-2.132a1 1 0 000-1.664z" />
-                <path stroke-linecap="round" stroke-linejoin="round" d="M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
-              </svg>
-              <span>Run Research Pipeline</span>
-            </button>
+            <div class="flex flex-wrap items-center gap-2 shrink-0">
+              <button id="btn-stop-run" type="button"
+                class="hidden inline-flex items-center gap-1.5 px-4 py-2.5 rounded-lg bg-red-600 text-white text-sm font-semibold hover:bg-red-700 focus:outline-none focus:ring-2 focus:ring-red-500 focus:ring-offset-2 shadow-sm transition">
+                <svg class="w-4 h-4" fill="currentColor" viewBox="0 0 24 24">
+                  <rect x="6" y="6" width="12" height="12" rx="1.5" />
+                </svg>
+                <span>Stop Run</span>
+              </button>
+              <button id="btn-run-pipeline" type="submit"
+                class="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg bg-indigo-600 text-white text-sm font-semibold hover:bg-indigo-700 focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:ring-offset-2 disabled:opacity-50 disabled:cursor-not-allowed shadow-sm transition">
+                <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                  <path stroke-linecap="round" stroke-linejoin="round" d="M14.752 11.168l-3.197-2.132A1 1 0 0010 9.87v4.263a1 1 0 001.555.832l3.197-2.132a1 1 0 000-1.664z" />
+                  <path stroke-linecap="round" stroke-linejoin="round" d="M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
+                </svg>
+                <span>Run Research Pipeline</span>
+              </button>
+            </div>
           </div>
         </form>
       </div>
@@ -226,10 +235,15 @@
           </div>
           <div class="flex flex-wrap items-center gap-2 shrink-0">
             <span id="stepper-stage-count" class="hidden text-[11px] font-medium px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 border border-slate-200">0/7 stages</span>
+            <span id="elapsed-timer-pill" class="hidden text-[11px] font-mono font-semibold px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-200">0.0s</span>
             <span id="total-duration-pill" class="hidden text-[11px] font-mono font-semibold px-2 py-0.5 rounded-full bg-slate-100 text-slate-700 border border-slate-200">Total: 0 ms</span>
             <span id="run-status-badge" class="inline-flex items-center px-2.5 py-1 rounded-full text-xs font-semibold border bg-indigo-50 text-indigo-700 border-indigo-200">
               Running
             </span>
+            <button id="btn-stop-trace" type="button"
+              class="hidden inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-red-600 text-white text-xs font-semibold hover:bg-red-700 transition">
+              Stop Run
+            </button>
             <button id="btn-toggle-trace" type="button"
               class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-200 bg-white text-xs font-medium text-slate-700 hover:bg-slate-50 transition">
               Collapse
@@ -602,6 +616,11 @@
       let activeProfile = null;
       let currentRun = null;
       let activeEventSource = null;
+      let activeRunId = null;
+      let activeStageId = null;
+      let elapsedTimerId = null;
+      let runStartedAt = 0;
+      let isCancelling = false;
       let stageState = {};
       let expandedStages = new Set();
       let isTraceCollapsed = false;
@@ -667,6 +686,7 @@
           case "Disambiguation Required": return "bg-amber-50 text-amber-800 border-amber-200";
           case "Needs Human Input": return "bg-sky-50 text-sky-800 border-sky-200";
           case "Skipped": return "bg-slate-100 text-slate-600 border-slate-200";
+          case "Stopped": return "bg-amber-50 text-amber-800 border-amber-200";
           case "Error": return "bg-red-100 text-red-800 border-red-300";
           default: return "bg-blue-50 text-blue-700 border-blue-200";
         }
@@ -697,6 +717,85 @@
         if (!Number.isFinite(val) || val < 0) return "0 ms";
         if (val < 1000) return `${Math.round(val)} ms`;
         return `${(val / 1000).toFixed(1)}s`;
+      }
+
+      function setRunControlsActive(running) {
+        $("btn-run-pipeline").disabled = running;
+        $("btn-stop-run").classList.toggle("hidden", !running);
+        $("btn-stop-trace").classList.toggle("hidden", !running);
+        ["prospect-name", "prospect-title", "company-name", "company-domain", "pasted-context"].forEach((id) => {
+          const el = $(id);
+          if (el) el.disabled = running;
+        });
+      }
+
+      function startElapsedTimer() {
+        stopElapsedTimer();
+        runStartedAt = performance.now();
+        const pill = $("elapsed-timer-pill");
+        pill.textContent = "0.0s";
+        pill.classList.remove("hidden");
+        elapsedTimerId = setInterval(() => {
+          const elapsed = performance.now() - runStartedAt;
+          pill.textContent = `${(elapsed / 1000).toFixed(1)}s`;
+        }, 100);
+      }
+
+      function stopElapsedTimer(hide = false) {
+        if (elapsedTimerId !== null) {
+          clearInterval(elapsedTimerId);
+          elapsedTimerId = null;
+        }
+        if (hide) {
+          $("elapsed-timer-pill").classList.add("hidden");
+        }
+      }
+
+      function markRunStoppedUI() {
+        stopElapsedTimer(false);
+        const stoppedStageId = activeStageId || STAGE_TITLES.find((s) => {
+          const st = stageState[s.id];
+          return st && (st.status === "running" || st.status === "pending");
+        })?.id || 1;
+
+        for (const s of STAGE_TITLES) {
+          const cur = stageState[s.id];
+          if (!cur || cur.status === "done" || cur.status === "skipped" || cur.status === "error") continue;
+          if (s.id === stoppedStageId) {
+            stageState[s.id] = {
+              ...cur,
+              status: "cancelled",
+              summary: "Stopped by user",
+            };
+          } else if (s.id > stoppedStageId || cur.status === "pending" || cur.status === "running") {
+            stageState[s.id] = {
+              ...cur,
+              status: "skipped",
+              summary: "Skipped — run stopped",
+            };
+          }
+        }
+        renderStepper();
+
+        const badge = $("run-status-badge");
+        badge.textContent = "Stopped";
+        badge.className = `inline-flex items-center px-2.5 py-1 rounded-full text-xs font-semibold border ${statusBadgeClass("Stopped")}`;
+        $("stepper-subtitle").textContent = activeRunId ? `Run ID: ${activeRunId} · Stopped by user` : "Stopped by user";
+        updateTraceSummaryPills(true);
+        activeRunId = null;
+        activeStageId = null;
+        setRunControlsActive(false);
+      }
+
+      function stopActiveRun() {
+        const rid = activeRunId;
+        isCancelling = true;
+        if (rid) {
+          fetch(`/api/runs/${encodeURIComponent(rid)}/cancel`, { method: "POST" }).catch(() => {});
+        }
+        closeActiveStream();
+        markRunStoppedUI();
+        showToast("Run stopped — no partial run saved.", "info");
       }
 
       function autoResizeDraftBody() {
@@ -959,6 +1058,11 @@
             borderCls = "border-slate-200/80 bg-slate-50 opacity-75";
             titleCls = "text-slate-500";
             statusPill = `<span class="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-slate-200 text-slate-600">Skipped</span>`;
+          } else if (st.status === "cancelled") {
+            iconHtml = `<div class="w-5 h-5 rounded-full bg-amber-400 text-white flex items-center justify-center"><svg class="w-3 h-3" fill="currentColor" viewBox="0 0 24 24"><rect x="7" y="7" width="10" height="10" rx="1"/></svg></div>`;
+            borderCls = "border-amber-200 bg-amber-50/40";
+            titleCls = "text-amber-900";
+            statusPill = `<span class="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-amber-100 text-amber-800 border border-amber-200">Stopped by user</span>`;
           } else if (st.status === "error") {
             iconHtml = `<div class="w-5 h-5 rounded-full bg-red-500 text-white flex items-center justify-center"><svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="3" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12"/></svg></div>`;
             borderCls = "border-red-200 bg-red-50/50";
@@ -1387,9 +1491,9 @@
       async function startPipeline(e) {
         e.preventDefault();
         closeActiveStream();
-
-        const btn = $("btn-run-pipeline");
-        btn.disabled = true;
+        isCancelling = false;
+        activeStageId = 1;
+        setRunControlsActive(true);
 
         const payload = {
           prospect_name: $("prospect-name").value.trim(),
@@ -1411,6 +1515,7 @@
             throw new Error(errData.detail || "Failed to create run");
           }
           const { run_id } = await res.json();
+          activeRunId = run_id;
 
           $("stepper-card").classList.remove("hidden");
           $("review-panel").classList.add("hidden");
@@ -1420,14 +1525,25 @@
           badge.textContent = "Running";
           badge.className = `inline-flex items-center px-2.5 py-1 rounded-full text-xs font-semibold border ${statusBadgeClass("Running")}`;
           resetStepper();
+          startElapsedTimer();
+
+          // Guard in case user clicked Stop during the /api/runs creation fetch
+          if (isCancelling) {
+            stopActiveRun();
+            return;
+          }
 
           const es = new EventSource(`/api/runs/${encodeURIComponent(run_id)}/stream`);
           activeEventSource = es;
 
           es.addEventListener("stage", (ev) => {
+            if (isCancelling) return;
             try {
               const data = JSON.parse(ev.data);
               stageState[data.stage_id] = data;
+              if (data.status === "running") {
+                activeStageId = data.stage_id;
+              }
               renderStepper();
               if (data.stage_id === 3 && data.detail && data.detail.identity_verification) {
                 renderIdentityCard(data.detail.identity_verification);
@@ -1437,10 +1553,23 @@
             }
           });
 
+          es.addEventListener("cancelled", () => {
+            es.close();
+            if (activeEventSource === es) activeEventSource = null;
+            if (!isCancelling) {
+              isCancelling = true;
+              markRunStoppedUI();
+            }
+          });
+
           es.addEventListener("complete", (ev) => {
             es.close();
             if (activeEventSource === es) activeEventSource = null;
-            btn.disabled = false;
+            stopElapsedTimer(true);
+            activeRunId = null;
+            activeStageId = null;
+            setRunControlsActive(false);
+            if (isCancelling) return;
             try {
               const data = JSON.parse(ev.data);
               if (data.run) {
@@ -1461,6 +1590,15 @@
           });
 
           es.addEventListener("error", (ev) => {
+            es.close();
+            if (activeEventSource === es) activeEventSource = null;
+            if (isCancelling) {
+              return;
+            }
+            stopElapsedTimer(false);
+            activeRunId = null;
+            activeStageId = null;
+            setRunControlsActive(false);
             if (ev && ev.data) {
               try {
                 const data = JSON.parse(ev.data);
@@ -1476,12 +1614,15 @@
             const badgeEl = $("run-status-badge");
             badgeEl.textContent = "Error";
             badgeEl.className = `inline-flex items-center px-2.5 py-1 rounded-full text-xs font-semibold border ${statusBadgeClass("Error")}`;
-            es.close();
-            if (activeEventSource === es) activeEventSource = null;
-            btn.disabled = false;
           });
         } catch (err) {
-          btn.disabled = false;
+          stopElapsedTimer(false);
+          activeRunId = null;
+          activeStageId = null;
+          setRunControlsActive(false);
+          if (isCancelling || (err && err.name === "AbortError")) {
+            return;
+          }
           showToast(err.message, "error");
         }
       }
@@ -1720,6 +1861,8 @@
       }
 
       $("run-form").addEventListener("submit", startPipeline);
+      $("btn-stop-run").addEventListener("click", stopActiveRun);
+      $("btn-stop-trace").addEventListener("click", stopActiveRun);
       $("btn-toggle-trace").addEventListener("click", () => setTraceCollapsed(!isTraceCollapsed));
       $("draft-body").addEventListener("input", () => {
         updateWordCount();
@@ -1731,6 +1874,11 @@
 
       $("btn-new-run").addEventListener("click", () => {
         closeActiveStream();
+        stopElapsedTimer(true);
+        activeRunId = null;
+        activeStageId = null;
+        isCancelling = false;
+        setRunControlsActive(false);
         currentRun = null;
         $("run-form").reset();
         $("stepper-card").classList.add("hidden");

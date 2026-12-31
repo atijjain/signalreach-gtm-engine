@@ -530,11 +530,18 @@ def update_run(run_id: str, fields: dict[str, Any], db_path: Optional[str] = Non
     try:
         conn.execute(f"UPDATE runs SET {set_clause} WHERE id = ?", values)
         conn.commit()
-        run_count = conn.execute("SELECT COUNT(*) FROM runs").fetchone()[0]
-        print(
-            f"[DB] SQLite ready at {resolved_path} (source={source_label}, existing_runs={run_count})",
-            flush=True,
-        )
+    finally:
+        conn.close()
+
+
+def delete_run(run_id: str, db_path: Optional[str] = None) -> bool:
+    """Delete an incomplete/cancelled run and any associated signals."""
+    conn = _connect(db_path)
+    try:
+        conn.execute("DELETE FROM signals WHERE run_id = ?", (run_id,))
+        cur = conn.execute("DELETE FROM runs WHERE id = ?", (run_id,))
+        conn.commit()
+        return cur.rowcount > 0
     finally:
         conn.close()
 
@@ -579,11 +586,6 @@ def replace_signals_for_run(
             ],
         )
         conn.commit()
-        run_count = conn.execute("SELECT COUNT(*) FROM runs").fetchone()[0]
-        print(
-            f"[DB] SQLite ready at {resolved_path} (source={source_label}, existing_runs={run_count})",
-            flush=True,
-        )
     finally:
         conn.close()
 
