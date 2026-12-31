@@ -164,7 +164,7 @@ def init_db(db_path: Optional[str] = None) -> None:
                 json.dumps(["Senior Demand Planner", "Distribution Manager"]),
                 (
                     "Mid-market CPG, D2C, wholesale, specialty retail, or light manufacturing "
-                    "brands (100–1,000 employees) using 3PLs, cross-border imports, or multiple "
+                    "brands (100–2,500 employees) using 3PLs, cross-border imports, or multiple "
                     "distribution centers."
                 ),
                 json.dumps(
@@ -201,6 +201,16 @@ def init_db(db_path: Optional[str] = None) -> None:
                 1,
                 now,
             ),
+        )
+
+        # Keep default preset employee range aligned for existing SQLite databases
+        conn.execute(
+            """
+            UPDATE seller_profiles
+            SET company_fit = REPLACE(REPLACE(company_fit, '100–1,000', '100–2,500'), '100-1,000', '100–2,500')
+            WHERE id = 'lanewatch-default'
+              AND (company_fit LIKE '%100–1,000%' OR company_fit LIKE '%100-1,000%')
+            """
         )
 
         # Seed 4 realistic CRM suppression records idempotently

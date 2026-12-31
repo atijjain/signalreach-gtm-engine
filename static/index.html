@@ -129,7 +129,7 @@
           <div>
             <h2 class="text-base font-semibold text-slate-900">Research &amp; Draft New Prospect</h2>
             <p class="text-xs text-slate-500 mt-0.5">
-              One-click samples test both live Happy Path execution and all 4 Milestone 2 production guardrails:
+              One-click samples test both live Happy Path execution and all 4 production guardrails:
             </p>
           </div>
 
@@ -159,7 +159,7 @@
             </button>
             <button id="sample-delta" type="button"
               class="px-3 py-1.5 rounded-lg border border-amber-200 bg-amber-50/70 hover:bg-amber-100 text-xs font-medium text-amber-900 transition">
-              Entity Collision: Delta
+              Two Companies, Same Name: Delta
             </button>
             <button id="sample-bakery" type="button"
               class="px-3 py-1.5 rounded-lg border border-slate-300 bg-slate-100 hover:bg-slate-200 text-xs font-medium text-slate-700 transition">
@@ -203,7 +203,7 @@
 
           <div class="flex flex-wrap items-center justify-between gap-2 pt-1">
             <span id="form-status-hint" class="text-xs text-slate-500">
-              7-stage pipeline: CRM gate → Tavily → dual-model Gemini extraction → policy gate → draft → QA critic.
+              7-stage pipeline: CRM gate → signal research → verification → policy gate → draft → QA critic.
             </span>
             <button id="btn-run-pipeline" type="submit"
               class="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg bg-indigo-600 text-white text-sm font-semibold hover:bg-indigo-700 focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:ring-offset-2 disabled:opacity-50 disabled:cursor-not-allowed shadow-sm transition">
@@ -275,7 +275,7 @@
 
               <div>
                 <label for="draft-body" class="block text-xs font-medium text-slate-700 mb-1">
-                  Email Body <span class="text-slate-400 font-normal">(target: 75–100 words, plain text)</span>
+                  Email Body <span class="text-slate-400 font-normal">(Target: 75–100 words (QA pass band: 55–110), plain text)</span>
                 </label>
                 <textarea id="draft-body" rows="6"
                   class="w-full rounded-lg border border-slate-300 px-3 py-2.5 text-sm leading-relaxed resize-none overflow-hidden focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500"></textarea>
@@ -497,7 +497,7 @@
   <div id="assumptions-drawer-backdrop" class="fixed inset-0 bg-slate-900/40 z-40 hidden"></div>
   <aside id="assumptions-drawer" class="fixed top-0 right-0 h-full w-full max-w-md bg-white shadow-2xl z-50 transform translate-x-full transition-transform duration-200 flex flex-col">
     <div class="px-6 py-4 border-b border-slate-200 flex items-center justify-between gap-2">
-      <h2 class="text-base font-semibold text-slate-900">Milestone 2 Assumptions &amp; Guardrails</h2>
+      <h2 class="text-base font-semibold text-slate-900">Assumptions &amp; Guardrails</h2>
       <button id="close-assumptions-drawer" type="button" class="text-slate-400 hover:text-slate-700 p-1 shrink-0" aria-label="Close Assumptions">
         <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
           <path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12" />
@@ -509,25 +509,25 @@
         <strong>Fictional Seller Preset:</strong> <em>LaneWatch</em> is a fictional supply-chain visibility SaaS seeded by default for demonstration. Edit it via <strong>Seller Profile</strong>.
       </div>
       <div>
-        <h3 class="font-semibold text-slate-900 mb-1">1. Dual-Model Live Pipeline</h3>
-        <p class="text-xs text-slate-600">Tavily fetches up to 3,500 chars per source across 3 live queries. Stage 3 extraction uses <code>GEMINI_EXTRACT_MODEL</code> (<code>LOW</code> thinking); Stage 5 drafting &amp; Stage 6 rewrite use <code>GEMINI_DRAFT_MODEL</code> (<code>MINIMAL</code> thinking). Completed runs replay saved SSE traces idempotently.</p>
+        <h3 class="font-semibold text-slate-900 mb-1">1. Live Grounded Research Pipeline</h3>
+        <p class="text-xs text-slate-600">Each run executes live web searches across jobs, expansion/risk, and executive news, extracts structured signals and role-fit evidence, and drafts a tailored note. Technical metadata (model, latency, and raw audit payload) is tucked inside each stage's collapsed <strong>Details</strong> drawer. Completed runs replay saved traces without re-running searches.</p>
       </div>
       <div>
-        <h3 class="font-semibold text-slate-900 mb-1">2. Two-Pass PDF Quote Verifier</h3>
-        <p class="text-xs text-slate-600">Pass 1 enforces exact normalized substring matching. Pass 2 repairs PDF word-splits (e.g. <code>logis tics</code>) via space-stripped alphanumeric match or sliding-window <code>SequenceMatcher ≥ 0.92</code> — <strong>only</strong> if every numeric token (digits, percentages, years) matches identically.</p>
+        <h3 class="font-semibold text-slate-900 mb-1">2. Two-Pass Quote Verification</h3>
+        <p class="text-xs text-slate-600">Every extracted signal and claim is checked in code against the retrieved source text. Pass 1 requires an exact normalized match; Pass 2 repairs PDF word-splits and minor OCR formatting while requiring every number, percentage, and year to match identically.</p>
       </div>
       <div>
         <h3 class="font-semibold text-slate-900 mb-1">3. Four Production Guardrails</h3>
         <ul class="text-xs text-slate-600 list-disc pl-4 space-y-1">
-          <li><strong>CRM Suppression (Stage 1):</strong> Halts immediately before Tavily/Gemini ($0 spent).</li>
-          <li><strong>Entity Disambiguation (Stage 3):</strong> Blank/ambiguous names surface candidate companies to select &amp; re-run.</li>
-          <li><strong>Sensitivity Hold (Stage 4):</strong> Verified <code>tier_4_red_flag</code> events (layoffs, closures, recalls, bankruptcy, safety crises, lawsuits) pause drafting with optional audited override.</li>
+          <li><strong>CRM Suppression (Stage 1):</strong> Halts immediately before external research or AI drafting ($0 spent).</li>
+          <li><strong>Two Companies, Same Name (Stage 3):</strong> Blank/ambiguous names surface candidate companies to select &amp; re-run.</li>
+          <li><strong>Sensitivity Hold (Stage 4):</strong> Verified recent operational crises (layoffs, closures, recalls, bankruptcy, safety crises, lawsuits) pause drafting with optional audited override.</li>
           <li><strong>Needs Human Input (Stage 4):</strong> Unverified role or no Tier 1/2 signal halts drafting and offers Fallback Persona chips + quick-paste context.</li>
         </ul>
       </div>
       <div>
-        <h3 class="font-semibold text-slate-900 mb-1">4. Deterministic QA Critic (Stage 6)</h3>
-        <p class="text-xs text-slate-600">Checks word count (55–110), banned clichés, leftover placeholders, plain text + question CTA, and grounded claims (≥1 verified, 0 dropped). Any failure triggers at most <strong>1 auto-rewrite</strong> before queuing for human review.</p>
+        <h3 class="font-semibold text-slate-900 mb-1">4. Automated QA Critic (Stage 6)</h3>
+        <p class="text-xs text-slate-600">Audits <strong>Target: 75–100 words (QA pass band: 55–110)</strong>, banned clichés, HR boilerplate, leftover placeholders, plain text + question CTA, and grounded claims (≥1 verified, 0 dropped). Any failure triggers at most <strong>1 auto-rewrite</strong> before queuing for human review.</p>
       </div>
     </div>
   </aside>
@@ -967,11 +967,6 @@
           const hasDetail = st.detail && Object.keys(st.detail).length > 0;
           const isOpen = expandedStages.has(id);
           const durationTxt = st.duration_ms > 0 ? formatDuration(st.duration_ms) : "";
-          const modelUsed = st.status !== "skipped" && st.detail && st.detail.model_used;
-          const thinkingLevel = st.detail && st.detail.thinking_level;
-          const routingPill = modelUsed
-            ? `<span class="px-2 py-0.5 rounded-full text-[10px] font-mono font-medium bg-indigo-50 text-indigo-700 border border-indigo-200">${escapeHtml(modelUsed)}${thinkingLevel ? ` · ${escapeHtml(thinkingLevel)}` : ""}</span>`
-            : "";
 
           return `
             <li class="rounded-lg border ${borderCls} transition">
@@ -982,7 +977,6 @@
                     <div class="flex flex-wrap items-center gap-2 min-w-0">
                       <span class="text-sm font-medium ${titleCls}">${id}. ${escapeHtml(st.stage_name || name)}</span>
                       ${statusPill}
-                      ${routingPill}
                     </div>
                     <div class="flex items-center gap-2">
                       ${durationTxt ? `<span class="text-[11px] font-mono text-slate-500">${escapeHtml(durationTxt)}</span>` : ""}
@@ -1073,7 +1067,7 @@
                 <p class="font-semibold text-rose-900">${escapeHtml(rec.reason || run.guardrail_reason || "Matched CRM suppression list.")}</p>
                 <p class="text-xs text-rose-700">${escapeHtml(rec.account_owner || "")}</p>
               </div>
-              <p class="text-xs text-rose-800">Neither Tavily nor Gemini was called. Manage rules via the <strong>CRM Suppression</strong> drawer.</p>
+              <p class="text-xs text-rose-800">No external research or AI drafting calls were made. Manage rules via the <strong>CRM Suppression</strong> drawer.</p>
             </div>
           `;
           return true;
@@ -1090,7 +1084,7 @@
                   <svg class="w-5 h-5 text-amber-600 shrink-0" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
                     <path stroke-linecap="round" stroke-linejoin="round" d="M8.228 9c.549-1.165 2.03-2 3.772-2 2.21 0 4 1.343 4 3 0 1.4-1.278 2.575-3.006 2.907-.542.104-.994.54-.994 1.093m0 3h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
                   </svg>
-                  Disambiguation Required — Multiple Companies Found
+                  Two Companies, Same Name — Select Intended Account
                 </h3>
                 <p class="text-xs text-amber-800 mt-1">${escapeHtml(run.guardrail_reason || dis.reason || "Please pick the intended company to re-run.")}</p>
               </div>
@@ -1315,7 +1309,7 @@
 
         if (signals.length === 0) {
           const emptyMsg = run.status === "Suppressed"
-            ? "CRM suppression blocked Tavily & Gemini — 0 signals harvested."
+            ? "CRM suppression blocked external research — 0 signals harvested."
             : run.status === "Disambiguation Required"
               ? "Entity ambiguous — select a candidate company on the left to harvest signals."
               : "No verified signals survived URL & verbatim/PDF quote checks.";

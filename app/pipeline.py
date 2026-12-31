@@ -458,9 +458,9 @@ def run_qa_checks(
     checks.append(
         {
             "name": "word_count",
-            "label": "Word Count (55–110)",
+            "label": "Target: 75–100 words (QA pass band: 55–110)",
             "passed": wc_ok,
-            "detail": f"{wc} words" + ("" if wc_ok else " (must be 55–110 words, target 75–100)"),
+            "detail": f"{wc} words" + ("" if wc_ok else " — Target: 75–100 words (QA pass band: 55–110)"),
         }
     )
 
@@ -1204,7 +1204,7 @@ async def execute_run_stream(run_id: str) -> AsyncGenerator[str, None]:
                 "stage_id": 3,
                 "stage_name": STAGE_NAMES[3],
                 "status": "running",
-                "summary": f"Extracting signals, red flags & disambiguation with {extract_model} (thinking={extract_thinking})...",
+                "summary": "Extracting verified signals, checking role fit & disambiguating entity...",
                 "detail": {
                     "model_used": extract_model,
                     "thinking_level": extract_thinking,
@@ -1494,7 +1494,7 @@ async def execute_run_stream(run_id: str) -> AsyncGenerator[str, None]:
                 "stage_id": 5,
                 "stage_name": STAGE_NAMES[5],
                 "status": "running",
-                "summary": f"Generating grounded draft with {draft_model} (thinking={draft_thinking})...",
+                "summary": "Generating grounded draft from winning signal...",
                 "detail": {"model_used": draft_model, "thinking_level": draft_thinking},
                 "duration_ms": 0,
             }
