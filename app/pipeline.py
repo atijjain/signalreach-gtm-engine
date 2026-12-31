@@ -595,7 +595,7 @@ async def _run_draft_and_qa_critic(
     Returns: (subject, body, verified_claims, rejected_claims, qa_report, stage5_detail, stage6_detail)
     """
     draft_model = config.GEMINI_DRAFT_MODEL
-    draft_thinking = "MINIMAL"
+    draft_thinking = "low"
 
     # Stage 5 generation
     t5 = time.perf_counter()
@@ -682,8 +682,8 @@ def _run_tavily_search_sync(query: str, max_results: int = 4) -> dict[str, Any]:
 
 
 def _resolve_extract_thinking_level(model_name: str) -> str:
-    """Use LOW for Stage 3 extraction to maximize recall and verbatim accuracy."""
-    return "LOW"
+    """Use low thinking level for Stage 3 extraction."""
+    return "low"
 
 
 def _call_gemini_structured_sync(
@@ -1488,7 +1488,7 @@ async def execute_run_stream(run_id: str) -> AsyncGenerator[str, None]:
         current_stage = 5
         current_t0 = time.perf_counter()
         draft_model = config.GEMINI_DRAFT_MODEL
-        draft_thinking = "MINIMAL"
+        draft_thinking = "low"
         try:
             ev5_run = {
                 "stage_id": 5,
