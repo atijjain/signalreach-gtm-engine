@@ -39,8 +39,7 @@ TERMINAL_STATUSES = {
 _ACTIVE_RUNS: set[str] = set()
 _ACTIVE_LOCK = asyncio.Lock()
 
-MAX_TAVILY_CONTENT_CHARS = 1200
-MAX_STAGE3_SOURCES = 8
+MAX_TAVILY_CONTENT_CHARS = 3500
 
 STAGE_NAMES = {
     1: "Ingest & CRM Suppression Gate",
@@ -596,7 +595,7 @@ async def _run_draft_and_qa_critic(
     Returns: (subject, body, verified_claims, rejected_claims, qa_report, stage5_detail, stage6_detail)
     """
     draft_model = config.GEMINI_DRAFT_MODEL
-    draft_thinking = "minimal"
+    draft_thinking = "low"
 
     # Stage 5 generation
     t5 = time.perf_counter()
@@ -607,7 +606,6 @@ async def _run_draft_and_qa_critic(
         DraftResponse,
         draft_model,
         draft_thinking,
-        "Stage 5: Draft",
     )
     subject = draft_resp.subject.strip()
     body = draft_resp.body.strip()
@@ -632,7 +630,6 @@ async def _run_draft_and_qa_critic(
             DraftResponse,
             draft_model,
             draft_thinking,
-            "Stage 6: QA Rewrite",
         )
         subject = rewrite_resp.subject.strip()
         body = rewrite_resp.body.strip()
@@ -685,8 +682,8 @@ def _run_tavily_search_sync(query: str, max_results: int = 4) -> dict[str, Any]:
 
 
 def _resolve_extract_thinking_level(model_name: str) -> str:
-    """Use minimal thinking level for fast Stage 3 extraction."""
-    return "minimal"
+    """Use low thinking level for Stage 3 extraction."""
+    return "low"
 
 
 def _call_gemini_structured_sync(
@@ -694,18 +691,10 @@ def _call_gemini_structured_sync(
     response_schema: type,
     model: str,
     thinking_level: str,
-    stage_label: str = "Gemini",
 ) -> Any:
     if not config.GEMINI_API_KEY:
         raise RuntimeError("GEMINI_API_KEY is not configured in .env")
-    client = genai.Client(
-        api_key=config.GEMINI_API_KEY,
-        http_options=types.HttpOptions(
-            retry_options=types.HttpRetryOptions(attempts=2, initial_delay=1.0),
-            timeout=45000,
-        ),
-    )
-    t0 = time.perf_counter()
+    client = genai.Client(api_key=config.GEMINI_API_KEY)
     response = client.models.generate_content(
         model=model,
         contents=prompt,
@@ -714,15 +703,6 @@ def _call_gemini_structured_sync(
             response_schema=response_schema,
             thinking_config=types.ThinkingConfig(thinking_level=thinking_level),
         ),
-    )
-    elapsed = time.perf_counter() - t0
-    usage = getattr(response, "usage_metadata", None)
-    print(
-        f"[GEMINI] stage={stage_label} model={model} elapsed={elapsed:.2f}s "
-        f"prompt_tokens={getattr(usage, 'prompt_token_count', None)} "
-        f"thoughts_tokens={getattr(usage, 'thoughts_token_count', None)} "
-        f"candidates_tokens={getattr(usage, 'candidates_token_count', None)}",
-        flush=True,
     )
     if getattr(response, "parsed", None) is not None:
         return response.parsed
@@ -1163,10 +1143,9 @@ async def execute_run_stream(run_id: str) -> AsyncGenerator[str, None]:
                     }
 
             pasted = (run.get("pasted_context") or "").strip()
-            tavily_sources = list(source_map.values())
             if pasted:
                 manual_url = "user://pasted-context"
-                manual_entry = {
+                source_map[normalize_url(manual_url)] = {
                     "url": manual_url,
                     "domain": "Manual Input",
                     "title": "User Pasted Context",
@@ -1175,12 +1154,8 @@ async def execute_run_stream(run_id: str) -> AsyncGenerator[str, None]:
                     "published_date": date.today().isoformat(),
                     "query_label": "Manual Input",
                 }
-                capped_sources = tavily_sources[: MAX_STAGE3_SOURCES - 1] + [manual_entry]
-            else:
-                capped_sources = tavily_sources[:MAX_STAGE3_SOURCES]
 
-            source_map = {normalize_url(s["url"]): s for s in capped_sources}
-            sources_list = capped_sources
+            sources_list = list(source_map.values())
             compact_sources = [
                 {
                     "url": s["url"],
@@ -1246,7 +1221,6 @@ async def execute_run_stream(run_id: str) -> AsyncGenerator[str, None]:
                 ExtractedSignalsResponse,
                 extract_model,
                 extract_thinking,
-                "Stage 3: Extraction",
             )
 
             disambiguation = extracted.entity_disambiguation.model_dump()
@@ -1514,7 +1488,7 @@ async def execute_run_stream(run_id: str) -> AsyncGenerator[str, None]:
         current_stage = 5
         current_t0 = time.perf_counter()
         draft_model = config.GEMINI_DRAFT_MODEL
-        draft_thinking = "minimal"
+        draft_thinking = "low"
         try:
             ev5_run = {
                 "stage_id": 5,
