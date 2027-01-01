@@ -546,6 +546,20 @@ def delete_run(run_id: str, db_path: Optional[str] = None) -> bool:
         conn.close()
 
 
+def delete_error_runs(db_path: Optional[str] = None) -> int:
+    """Delete only runs with status='Error' (and their signals), preserving all other runs."""
+    conn = _connect(db_path)
+    try:
+        conn.execute(
+            "DELETE FROM signals WHERE run_id IN (SELECT id FROM runs WHERE status = 'Error')"
+        )
+        cur = conn.execute("DELETE FROM runs WHERE status = 'Error'")
+        conn.commit()
+        return cur.rowcount
+    finally:
+        conn.close()
+
+
 def replace_signals_for_run(
     run_id: str, signals: list[ScoredSignal], db_path: Optional[str] = None
 ) -> None:

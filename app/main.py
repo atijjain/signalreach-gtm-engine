@@ -136,6 +136,12 @@ async def list_runs_endpoint() -> list[dict]:
     return await asyncio.to_thread(db.list_runs)
 
 
+@app.delete("/api/runs/errors")
+async def delete_error_runs_endpoint() -> dict[str, int]:
+    deleted = await asyncio.to_thread(db.delete_error_runs)
+    return {"deleted": deleted}
+
+
 @app.get("/api/runs/{run_id}")
 async def get_run_endpoint(run_id: str) -> dict:
     run = await asyncio.to_thread(db.get_run, run_id, True)
