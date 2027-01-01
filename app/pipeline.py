@@ -765,16 +765,29 @@ async def _run_draft_and_qa_critic(
 # ---------------------------------------------------------------------------
 
 
-def _run_tavily_search_sync(query: str, max_results: int = 4) -> dict[str, Any]:
+def _run_tavily_search_sync(
+    query: str,
+    max_results: int = 4,
+    exclude_domains: Optional[list[str]] = None,
+    time_range: Optional[str] = None,
+    topic: Optional[str] = None,
+) -> dict[str, Any]:
     if not config.TAVILY_API_KEY:
         raise RuntimeError("TAVILY_API_KEY is not configured in .env")
     client = TavilyClient(api_key=config.TAVILY_API_KEY)
-    return client.search(
-        query=query,
-        search_depth="basic",
-        max_results=max_results,
-        include_published_date=True,
-    )
+    kwargs: dict[str, Any] = {
+        "query": query,
+        "search_depth": "basic",
+        "max_results": max_results,
+        "include_published_date": True,
+    }
+    if exclude_domains:
+        kwargs["exclude_domains"] = exclude_domains
+    if time_range:
+        kwargs["time_range"] = time_range
+    if topic:
+        kwargs["topic"] = topic
+    return client.search(**kwargs)
 
 
 def _resolve_extract_thinking_level(model_name: str) -> str:
@@ -1207,7 +1220,7 @@ async def execute_run_stream(run_id: str, request: Any = None) -> AsyncGenerator
                 "stage_id": 2,
                 "stage_name": STAGE_NAMES[2],
                 "status": "running",
-                "summary": "Running 3 live Tavily searches (jobs/pain, expansion & risk, executive role)...",
+                "summary": "Running 4 live searches (ops pain, expansion, third-party risk, executive role)...",
                 "detail": {},
                 "duration_ms": 0,
             }
@@ -1218,24 +1231,50 @@ async def execute_run_stream(run_id: str, request: Any = None) -> AsyncGenerator
             domain = db.normalize_domain_key(run.get("company_domain", ""))
             prospect = run["prospect_name"]
             title = run["prospect_title"]
+            domain_hint = f" {domain}" if domain else ""
 
-            if domain:
-                queries = [
-                    ("Jobs & Ops Pain", f"{company} {domain} supply chain logistics warehouse WMS hiring jobs"),
-                    ("Expansion & Risk", f'{company} {domain} warehouse OR "distribution center" OR expansion OR layoffs OR closure'),
-                    ("Executive & Role", f"{prospect} {company} {domain} {title}"),
-                ]
-            else:
-                queries = [
-                    ("Jobs & Ops Pain", f"{company} supply chain logistics warehouse WMS hiring jobs"),
-                    ("Expansion & Risk", f'{company} warehouse OR "distribution center" OR expansion OR layoffs OR closure'),
-                    ("Executive & Role", f"{prospect} {company} {title}"),
-                ]
+            query_specs = [
+                (
+                    "Jobs & Ops Pain",
+                    f"{company}{domain_hint} supply chain logistics warehouse WMS hiring jobs",
+                    {},
+                ),
+                (
+                    "Expansion & Signals",
+                    f'"{company}"{domain_hint} warehouse OR "distribution center" OR expansion OR fulfillment',
+                    {},
+                ),
+                (
+                    "Risk & Sensitivity",
+                    f'"{company}" (layoffs OR "WARN notice" OR "facility closure" OR bankruptcy OR acquisition OR lawsuit)',
+                    {
+                        "exclude_domains": [domain] if domain else None,
+                        "time_range": "year",
+                        "topic": "general",
+                    },
+                ),
+                (
+                    "Executive & Role",
+                    f"{prospect} {company} {title}",
+                    {},
+                ),
+            ]
+            queries = [(lbl, q_txt) for lbl, q_txt, _opts in query_specs]
 
             await _check_cancelled(cancel_event, request)
             responses = await _await_with_cancel(
                 asyncio.gather(
-                    *(asyncio.to_thread(_run_tavily_search_sync, q_text, 4) for _, q_text in queries)
+                    *(
+                        asyncio.to_thread(
+                            _run_tavily_search_sync,
+                            q_text,
+                            4,
+                            opts.get("exclude_domains"),
+                            opts.get("time_range"),
+                            opts.get("topic"),
+                        )
+                        for _, q_text, opts in query_specs
+                    )
                 ),
                 cancel_event,
                 request,
@@ -1305,7 +1344,7 @@ async def execute_run_stream(run_id: str, request: Any = None) -> AsyncGenerator
                 "stage_id": 2,
                 "stage_name": STAGE_NAMES[2],
                 "status": "done",
-                "summary": f"Collected {len(sources_list)} unique sources across 3 Tavily queries (trimmed to ≤{MAX_TAVILY_CONTENT_CHARS} chars each)"
+                "summary": f"Collected {len(sources_list)} unique sources across 4 searches (trimmed to ≤{MAX_TAVILY_CONTENT_CHARS} chars each)"
                 + (" + manual context." if pasted else "."),
                 "detail": {
                     "anchored_domain": domain or None,
