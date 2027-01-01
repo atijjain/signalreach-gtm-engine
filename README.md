@@ -1,6 +1,6 @@
 # SignalReach — GTM Outreach Engine
 
-**Live Demo:** https://web-production-990a27ed.up.railway.app
+**Live Demo:** [signalreach-atij.up.railway.app](https://signalreach-atij.up.railway.app/)
 
 SignalReach is an automated, signal-based B2B outbound pipeline that turns a prospect and company into a grounded, executive-ready email draft using deterministic 100-point scoring, production guardrails, and an automated QA critic. Every run executes live web research and structured extraction off the event loop, streaming progress over SSE into a human-in-the-loop review workspace.
 
