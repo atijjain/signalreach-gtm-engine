@@ -765,16 +765,40 @@ async def _run_draft_and_qa_critic(
 # ---------------------------------------------------------------------------
 
 
-def _run_tavily_search_sync(query: str, max_results: int = 4) -> dict[str, Any]:
+EXCLUDED_NOISE_DOMAINS = [
+    "gurufocus.com",
+    "investing.com",
+    "in.investing.com",
+    "fool.com",
+    "stocktitan.net",
+    "insidertrades.com",
+    "marketbeat.com",
+    "tipranks.com",
+    "defenseworld.net",
+]
+
+
+def _run_tavily_search_sync(
+    query: str,
+    max_results: int = 4,
+    search_depth: str = "basic",
+    exclude_domains: Optional[list[str]] = None,
+    chunks_per_source: Optional[int] = None,
+) -> dict[str, Any]:
     if not config.TAVILY_API_KEY:
         raise RuntimeError("TAVILY_API_KEY is not configured in .env")
     client = TavilyClient(api_key=config.TAVILY_API_KEY)
-    return client.search(
-        query=query,
-        search_depth="basic",
-        max_results=max_results,
-        include_published_date=True,
-    )
+    kwargs: dict[str, Any] = {
+        "query": query,
+        "search_depth": search_depth,
+        "max_results": max_results,
+        "include_published_date": True,
+    }
+    if exclude_domains:
+        kwargs["exclude_domains"] = exclude_domains
+    if chunks_per_source is not None and search_depth == "advanced":
+        kwargs["chunks_per_source"] = chunks_per_source
+    return client.search(**kwargs)
 
 
 def _resolve_extract_thinking_level(model_name: str) -> str:
@@ -882,7 +906,9 @@ TASKS:
 {disambiguation_block}
 
 2. IDENTITY & COMPANY FIT VERIFICATION (`identity_verification`):
-   - Determine `person_role_status`: Set to `"verified"` ONLY if one of the retrieved sources explicitly states or confirms that {run['prospect_name']} currently works at {run['company_name']} in this role (or a closely matching supply-chain/operations executive role). Otherwise set to `"unknown"`. Do NOT guess or rely on outside memory.
+   - Determine `person_role_status`: Set to `"verified"` ONLY if one of the retrieved sources explicitly states or confirms that {run['prospect_name']} currently works at {run['company_name']} in this role (or a closely equivalent executive/operations/supply-chain role). Otherwise set to `"unknown"`. Do NOT guess or rely on outside memory.
+   - Valid identity proof sources include SEC filings (Form 4 / 10-K / proxy statements), executive directories, company leadership pages, and press releases.
+   - Treat minor name variants (middle names or nicknames such as "Joshua Allen Franks" / "Josh Franks") and closely equivalent titles (e.g., "SVP, Operations" vs. "SVP & Chief Operations Officer") as `"verified"` when the company matches.
    - Determine `company_fit_status`: Set to `"verified"` ONLY if retrieved sources confirm {run['company_name']} fits the seller profile's operational/industry criteria (e.g., physical goods, supply chain, freight, distribution centers, retail/CPG/D2C/wholesale/manufacturing, 3PL, imports). Otherwise set to `"unknown"`.
    - For BOTH `person_role_evidence_quote` and `company_fit_evidence_quote`, you MUST copy a SHORT, EXACT, VERBATIM, character-for-character contiguous substring from that single source's Title or Content above (no paraphrasing, no ellipses, no combining words from different sentences or sources). Every quote is verified by strict code check — if it does not match the provided text, it will be rejected.
 
@@ -1220,22 +1246,58 @@ async def execute_run_stream(run_id: str, request: Any = None) -> AsyncGenerator
             title = run["prospect_title"]
 
             if domain:
-                queries = [
-                    ("Jobs & Ops Pain", f"{company} {domain} supply chain logistics warehouse WMS hiring jobs"),
-                    ("Expansion & Risk", f'{company} {domain} warehouse OR "distribution center" OR expansion OR layoffs OR closure'),
-                    ("Executive & Role", f"{prospect} {company} {domain} {title}"),
+                query_specs = [
+                    (
+                        "Jobs & Ops Pain",
+                        f'{company} {domain} ("supply chain" OR "3PL" OR "distribution center" OR "ERP" OR "WMS" OR "fulfillment" OR "inventory")',
+                        {"search_depth": "advanced", "chunks_per_source": 3, "exclude_domains": EXCLUDED_NOISE_DOMAINS},
+                    ),
+                    (
+                        "Expansion & Risk",
+                        f'{company} {domain} warehouse OR "distribution center" OR expansion OR layoffs OR closure',
+                        {"search_depth": "basic", "exclude_domains": EXCLUDED_NOISE_DOMAINS},
+                    ),
+                    (
+                        "Executive & Role",
+                        f"{prospect} {company} {domain} {title}",
+                        {"search_depth": "basic", "exclude_domains": None},
+                    ),
                 ]
             else:
-                queries = [
-                    ("Jobs & Ops Pain", f"{company} supply chain logistics warehouse WMS hiring jobs"),
-                    ("Expansion & Risk", f'{company} warehouse OR "distribution center" OR expansion OR layoffs OR closure'),
-                    ("Executive & Role", f"{prospect} {company} {title}"),
+                query_specs = [
+                    (
+                        "Jobs & Ops Pain",
+                        f'{company} ("supply chain" OR "3PL" OR "distribution center" OR "ERP" OR "WMS" OR "fulfillment" OR "inventory")',
+                        {"search_depth": "advanced", "chunks_per_source": 3, "exclude_domains": EXCLUDED_NOISE_DOMAINS},
+                    ),
+                    (
+                        "Expansion & Risk",
+                        f'{company} warehouse OR "distribution center" OR expansion OR layoffs OR closure',
+                        {"search_depth": "basic", "exclude_domains": EXCLUDED_NOISE_DOMAINS},
+                    ),
+                    (
+                        "Executive & Role",
+                        f"{prospect} {company} {title}",
+                        {"search_depth": "basic", "exclude_domains": None},
+                    ),
                 ]
+
+            queries = [(lbl, q_txt) for lbl, q_txt, _opts in query_specs]
 
             await _check_cancelled(cancel_event, request)
             responses = await _await_with_cancel(
                 asyncio.gather(
-                    *(asyncio.to_thread(_run_tavily_search_sync, q_text, 4) for _, q_text in queries)
+                    *(
+                        asyncio.to_thread(
+                            _run_tavily_search_sync,
+                            q_text,
+                            4,
+                            opts["search_depth"],
+                            opts["exclude_domains"],
+                            opts.get("chunks_per_source"),
+                        )
+                        for _, q_text, opts in query_specs
+                    )
                 ),
                 cancel_event,
                 request,
